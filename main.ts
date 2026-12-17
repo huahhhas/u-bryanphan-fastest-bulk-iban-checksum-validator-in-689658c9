@@ -24,11 +24,11 @@
 //    2^53, so every intermediate is an exact integer and divisions
 //    happen roughly once per 6 letters / 14 digits instead of per
 //    character.
-//  - Answers are written as bytes into a preallocated Buffer.
+//  - Digit pairs are consumed together (one x100 step), the line
+//    length is derived from the byte span minus its spaces instead of
+//    counting every character, and answers are written as bytes into
+//    a preallocated Buffer.
 const fs = require('node:fs');
-
-const VALID = new Uint8Array([86, 65, 76, 73, 68, 10]); // "VALID\n"
-const INVALID = new Uint8Array([73, 78, 86, 65, 76, 73, 68, 10]); // "INVALID\n"
 
 function validate(buf) {
   const n = buf.length;
@@ -37,8 +37,10 @@ function validate(buf) {
   let i = 0; // read position in buf
 
   while (i < n) {
+    const lineStart = i;
     // Prefix phase: first four non-space characters of the line.
     let pos = 0;
+    let spaces = 0;
     let bad = 0;
     let cc0 = 88; // 'X'
     let cc1 = 88;
@@ -49,7 +51,7 @@ function validate(buf) {
     while (pos < 4) {
       if (i >= n) { ended = 1; break; }
       const b = buf[i++];
-      if (b === 32) continue; // space
+      if (b === 32) { spaces++; continue; } // space
       if (b === 10) { ended = 1; break; } // newline
       if (b >= 65 && b <= 90) { // A-Z
         if (pos === 0) { cc0 = b; firstLetter = 1; }
@@ -74,31 +76,36 @@ function validate(buf) {
     if (!ended) {
       // Body phase: everything after the first four characters.
       let acc = 0;
-      let bodyLen = 0;
+      let nl = 0;
       while (i < n) {
         const b = buf[i++];
-        if (b >= 48 && b <= 57) { // digit, the common case
-          acc = acc * 10 + (b - 48);
-          bodyLen++;
+        if (b >= 48 && b < 58) { // digit, the common case
+          const b2 = buf[i];
+          if (b2 >= 48 && b2 < 58) { // digit pair: one x100 step
+            i++;
+            acc = acc * 100 + (b - 48) * 10 + (b2 - 48);
+          } else {
+            acc = acc * 10 + (b - 48);
+          }
           if (acc >= 9e13) acc %= 97;
-        } else if (b >= 65 && b <= 90) { // A-Z
+        } else if (b >= 65 && b < 91) { // A-Z
           acc = acc * 100 + (b - 55);
-          bodyLen++;
           if (acc >= 9e13) acc %= 97;
         } else if (b === 32) { // space
-          continue;
+          spaces++;
         } else if (b === 10) { // newline: end of line
+          nl = 1;
           break;
-        } else if (b >= 97 && b <= 122) { // a-z
+        } else if (b >= 97 && b < 123) { // a-z
           acc = acc * 100 + (b - 87);
-          bodyLen++;
           if (acc >= 9e13) acc %= 97;
         } else {
           bad = 1;
-          bodyLen++;
         }
       }
-      const len = bodyLen + 4;
+      // Non-space characters on the line. (A non-ASCII letter counts
+      // as several bytes here, but such a line is already bad.)
+      const len = i - lineStart - spaces - nl;
       if (bad === 0 && len >= 15 && len <= 34 &&
           ((acc % 97) * 27 + prefix) % 97 === 1) {
         valid = 1;
@@ -110,19 +117,16 @@ function validate(buf) {
       out.copy(bigger);
       out = bigger;
     }
-    if (ccOk) {
-      out[p] = cc0;
-      out[p + 1] = cc1;
-    } else {
-      out[p] = 88;
-      out[p + 1] = 88;
-    }
+    out[p] = ccOk ? cc0 : 88;
+    out[p + 1] = ccOk ? cc1 : 88;
     out[p + 2] = 32;
-    if (valid) {
-      out.set(VALID, p + 3);
+    if (valid) { // "VALID\n"
+      out[p + 3] = 86; out[p + 4] = 65; out[p + 5] = 76;
+      out[p + 6] = 73; out[p + 7] = 68; out[p + 8] = 10;
       p += 9;
-    } else {
-      out.set(INVALID, p + 3);
+    } else { // "INVALID\n"
+      out[p + 3] = 73; out[p + 4] = 78; out[p + 5] = 86; out[p + 6] = 65;
+      out[p + 7] = 76; out[p + 8] = 73; out[p + 9] = 68; out[p + 10] = 10;
       p += 11;
     }
   }
